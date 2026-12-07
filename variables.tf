@@ -101,3 +101,36 @@ variable "auto_apply" {
   default     = false
   description = "To have workspaces automatically apply after plan is done successfully."
 }
+
+variable "tagging_policy" {
+  description = "Native OPA tagging policy for driver-managed account/environment/product workspaces, enabled and advisory by default. Customer is required unless explicitly disabled."
+  type = object({
+    enabled          = optional(bool, true)
+    customer         = optional(string)
+    environments     = optional(set(string), ["dev", "stage", "int", "prod", "pre-prod", "root"])
+    enforcement_mode = optional(string, "advisory")
+    opa_version      = optional(string, "1.7.1")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.tagging_policy.enabled || try(trimspace(var.tagging_policy.customer) != "", false)
+    error_message = "tagging_policy.customer must be a nonempty string when tagging_policy.enabled is true."
+  }
+
+  validation {
+    condition     = length(var.tagging_policy.environments) > 0 && alltrue([for environment in var.tagging_policy.environments : can(regex("^[A-Za-z0-9][A-Za-z0-9-]*$", environment))])
+    error_message = "tagging_policy.environments must contain at least one environment token using letters, digits or hyphens, starting with a letter or digit; underscores are workspace separators and other characters are rewritten by the driver."
+  }
+
+  validation {
+    condition     = contains(["advisory", "mandatory"], var.tagging_policy.enforcement_mode)
+    error_message = "tagging_policy.enforcement_mode must be advisory or mandatory for OPA."
+  }
+
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.tagging_policy.opa_version))
+    error_message = "tagging_policy.opa_version must be an explicit major.minor.patch version; latest is not supported."
+  }
+}

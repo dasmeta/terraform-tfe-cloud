@@ -16,6 +16,11 @@ module "workspaces" {
 
   auto_apply = var.auto_apply
 
+  provider_default_tags = {
+    managed_by = var.tagging_policy.enabled ? "Terraform" : "terraform"
+    owner      = var.tagging_policy.enabled ? "DasMetaTeam" : null
+  }
+
   workspace = {
     org             = var.org
     directory       = var.rootdir
@@ -27,6 +32,10 @@ module "workspaces" {
     identifier     = "${var.git_org}/${var.git_repo}"
     oauth_token_id = local.oauth_token_id
     branch         = var.git_branch
+    trigger_patterns = var.git_enabled && local.yaml_in_checkout ? [
+      "/${local.vcs_yaml_directory}${each.key}.yaml",
+      "/${join("/", concat(local.vcs_target_segments, [each.key]))}/**/*",
+    ] : null
   }
 
   variable_sets    = try(each.value.variable_sets, [])

@@ -8,7 +8,7 @@ module "renderer" {
     source    = var.module_source
     version   = var.module_version
     variables = var.module_vars
-    providers = var.module_providers
+    providers = local.renderer_module_providers
     output    = var.output
   }
   target_dir = var.target_dir
@@ -51,11 +51,13 @@ data "tfe_agent_pool" "this" {
 }
 
 resource "tfe_workspace" "this" {
-  name              = local.name_specials_clean
-  organization      = var.workspace.org
-  tag_names         = var.workspace.tags
-  project_id        = local.project_id
-  working_directory = "${trimsuffix(var.workspace.directory, "/")}/${var.name}"
+  name                  = local.name_specials_clean
+  organization          = var.workspace.org
+  tag_names             = var.workspace.tags
+  project_id            = local.project_id
+  working_directory     = "${trimsuffix(var.workspace.directory, "/")}/${var.name}"
+  file_triggers_enabled = true
+  trigger_patterns      = try(var.repo.enabled && var.repo.identifier != null, false) ? var.repo.trigger_patterns : null
 
   dynamic "vcs_repo" {
     for_each = var.repo.enabled && try(var.repo.identifier, null) != null ? [var.repo] : []
