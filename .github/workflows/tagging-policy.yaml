@@ -1,0 +1,32 @@
+name: Tagging Policy Tests
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  tagging-policy-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+      - name: Install and verify OPA 1.7.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            https://github.com/open-policy-agent/opa/releases/download/v1.7.1/opa_linux_amd64_static \
+            --output "$RUNNER_TEMP/opa"
+          echo "86cf5e8d189f5d56cc2b05a7920b557c61338aa088334ad2fb3f6de0ec931f04  $RUNNER_TEMP/opa" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/opa"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Test rendered policy and configuration escaping
+        run: python3 scripts/test-tagging-policy.py

@@ -25,4 +25,11 @@ locals {
   oauth_token_id = local.create_oauth_client ? tfe_oauth_client.this[0].oauth_token_id : var.git_token
 
   yaml_files = module.infra_yaml_loader.yaml_files
+
+  # targetdir is the local copy of rootdir in the connected repository.
+  vcs_target_segments = compact([for segment in split("/", var.rootdir) : segment if segment != "."])
+  vcs_checkout_root   = "${trimsuffix(abspath(join("/", concat([var.targetdir], [for segment in local.vcs_target_segments : ".."]))), "/")}/"
+  yaml_directory      = "${trimsuffix(abspath(var.yamldir), "/")}/"
+  vcs_yaml_directory  = trimprefix(local.yaml_directory, local.vcs_checkout_root)
+  yaml_in_checkout    = startswith(local.yaml_directory, local.vcs_checkout_root)
 }

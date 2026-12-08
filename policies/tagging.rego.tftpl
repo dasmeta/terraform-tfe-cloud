@@ -1,0 +1,476 @@
+# Self-contained native HCP Terraform OPA policy. No external data document.
+package dasmeta.tagging
+
+import rego.v1
+
+# JSON decoding keeps caller configuration separate from executable Rego.
+configuration := json.unmarshal(${jsonencode(configuration_json)})
+
+# A complete rule deliberately returns [] for a valid empty or excluded plan.
+deny := sort({message | some message in violations})
+
+organization := object.get(object.get(object.get(input, "run", {}), "organization", {}), "name", null)
+workspace := object.get(object.get(object.get(input, "run", {}), "workspace", {}), "name", null)
+
+metadata_valid if {
+	organization == configuration.organization
+	is_string(workspace)
+	workspace != ""
+}
+
+scoped if {
+	is_string(workspace)
+	startswith(workspace, "0-accounts_")
+}
+
+scoped if {
+	is_string(workspace)
+	startswith(workspace, "1-environments_")
+}
+
+product_workspace if {
+	is_string(workspace)
+	startswith(workspace, "2-products_")
+}
+
+scoped if product_workspace
+
+product_environments := object.get(configuration, "product_environments", {})
+
+product_context_valid if is_string(object.get(product_environments, workspace, null))
+
+level := "account" if startswith(workspace, "0-accounts_")
+level := "environment" if startswith(workspace, "1-environments_")
+level := "product" if product_workspace
+environment := split(workspace, "_")[1] if {
+	scoped
+	not product_workspace
+}
+environment := product_environments[workspace] if product_workspace
+name_valid if regex.match(`^(0-accounts|1-environments)_[A-Za-z0-9][A-Za-z0-9-]*_[A-Za-z0-9][A-Za-z0-9_.-]*$`, workspace)
+name_valid if {
+	product_workspace
+	product_context_valid
+}
+
+context_valid if {
+	metadata_valid
+	scoped
+	name_valid
+	environment in configuration.environments
+}
+
+violations contains sprintf("run: METADATA_INVALID expected organization %s and a nonempty string workspace name", [configuration.organization]) if not metadata_valid
+
+violations contains "run.workspace: WORKSPACE_NAMING_INVALID expected <0-accounts|1-environments>_<environment>_<resource-path>" if {
+	metadata_valid
+	scoped
+	not product_workspace
+	not name_valid
+}
+
+violations contains "run.workspace: PRODUCT_CONTEXT_CONFIGURATION_GAP expected a driver source path 2-products/<product>/<environment>/<resource> for this workspace" if {
+	metadata_valid
+	product_workspace
+	not product_context_valid
+}
+
+violations contains sprintf("run.workspace: ENVIRONMENT_CONFIGURATION_GAP expected configured environment in %v; received %s", [configuration.environments, environment]) if {
+	metadata_valid
+	scoped
+	name_valid
+	not environment in configuration.environments
+}
+
+plan := object.get(input, "plan", null)
+
+plan_valid if {
+	is_object(plan)
+	object.get(plan, "resource_changes", null) != null
+	is_array(plan.resource_changes)
+	planned_shape_valid
+}
+
+plan_valid if {
+	is_object(plan)
+	not "resource_changes" in object.keys(plan)
+	is_object(plan.planned_values)
+	is_object(plan.planned_values.root_module)
+	planned_shape_valid
+}
+
+planned_shape_valid if not "planned_values" in object.keys(plan)
+
+planned_shape_valid if {
+	is_object(plan.planned_values)
+	is_object(plan.planned_values.root_module)
+	count(planned_shape_errors) == 0
+}
+
+planned_shape_errors contains path if {
+	walk(plan.planned_values.root_module, [path, value])
+	count(path) > 0
+	module_path(array.slice(path, 0, count(path) - 1))
+	path[count(path) - 1] in {"resources", "child_modules"}
+	not is_array(value)
+}
+
+planned_shape_errors contains path if {
+	walk(plan.planned_values.root_module, [path, value])
+	count(path) > 1
+	module_path(array.slice(path, 0, count(path) - 2))
+	path[count(path) - 2] == "child_modules"
+	is_number(path[count(path) - 1])
+	not is_object(value)
+}
+
+module_path(path) if {
+	count(path) % 2 == 0
+	every index, value in path { module_segment(index, value) }
+}
+
+module_segment(index, value) if {
+	index % 2 == 0
+	value == "child_modules"
+}
+
+module_segment(index, value) if {
+	index % 2 == 1
+	is_number(value)
+}
+
+violations contains "plan: PLAN_INVALID expected resource_changes array and/or planned_values.root_module with valid resource/module arrays" if not plan_valid
+
+changes := object.get(plan, "resource_changes", [])
+change_addresses := {r.address | some r in changes; is_string(r.address)}
+
+resources contains {"address": r.address, "mode": r.mode, "type": r.type, "values": r.change.after, "unknown": object.get(r.change, "after_unknown", {}), "actions": r.change.actions, "before": object.get(r.change, "before", {})} if {
+	some r in changes
+	change_valid(r)
+}
+
+resources contains {"address": r.address, "mode": r.mode, "type": r.type, "values": r.values, "unknown": {}, "actions": ["no-op"], "before": {}} if {
+	walk(plan.planned_values.root_module, [path, r])
+	count(path) > 1
+	module_path(array.slice(path, 0, count(path) - 2))
+	path[count(path) - 2] == "resources"
+	is_number(path[count(path) - 1])
+	planned_resource_valid(r)
+	not r.address in change_addresses
+}
+
+identity_valid(r) if {
+	is_object(r)
+	is_string(r.address)
+	r.address != ""
+	is_string(r.type)
+	r.type != ""
+	r.mode in {"managed", "data"}
+}
+
+change_valid(r) if {
+	identity_valid(r)
+	is_object(r.change)
+	is_array(r.change.actions)
+	count(r.change.actions) > 0
+	every action in r.change.actions { action in {"no-op", "create", "read", "update", "delete", "forget"} }
+	valid_after(r.change)
+	unknown_shape_valid(object.get(r.change, "after_unknown", {}))
+	tag_unknown_shape_valid(object.get(r.change, "after_unknown", {}))
+}
+
+valid_after(change) if is_object(change.after)
+
+valid_after(change) if {
+	change.actions == ["delete"]
+	object.get(change, "after", null) == null
+}
+
+unknown_shape_valid(u) if is_object(u)
+unknown_shape_valid(u) if u == true
+tag_unknown_shape_valid(u) if u == true
+
+tag_unknown_shape_valid(u) if {
+	is_object(u)
+	every source in ["tags", "tags_all"] { unknown_tag_field_valid(object.get(u, source, false)) }
+}
+
+unknown_tag_field_valid(value) if is_boolean(value)
+
+unknown_tag_field_valid(value) if {
+	is_object(value)
+	every _, unknown_value in value { is_boolean(unknown_value) }
+}
+
+planned_resource_valid(r) if {
+	identity_valid(r)
+	is_object(r.values)
+}
+
+label(r) := r.address if is_string(r.address)
+
+else := "<invalid-resource>"
+
+violations contains sprintf("%s: RESOURCE_INVALID expected address, mode, type, actions and after object (null only for pure delete)", [label(r)]) if {
+	context_valid
+	plan_valid
+	some r in changes
+	not clearly_excluded(r)
+	not change_valid(r)
+}
+
+violations contains sprintf("%s: RESOURCE_INVALID expected planned resource address, mode, type and values object", [label(r)]) if {
+	context_valid
+	plan_valid
+	walk(plan.planned_values.root_module, [path, r])
+	count(path) > 1
+	module_path(array.slice(path, 0, count(path) - 2))
+	path[count(path) - 2] == "resources"
+	is_number(path[count(path) - 1])
+	not clearly_excluded(r)
+	not planned_resource_valid(r)
+}
+
+# Out-of-scope providers and data sources need no AWS tagging schema validation.
+clearly_excluded(r) if r.mode == "data"
+
+clearly_excluded(r) if {
+	is_string(r.type)
+	r.type != ""
+	not startswith(r.type, "aws_")
+}
+
+aws_resource(r) if {
+	r.mode == "managed"
+	startswith(r.type, "aws_")
+}
+
+active(r) if {
+	aws_resource(r)
+	r.actions != ["delete"]
+}
+
+ordinary(r) if {
+	active(r)
+	not untaggable_resource(r)
+	r.type != "aws_ec2_tag"
+}
+
+untaggable_resource(r) if {
+	r.type in untaggable
+	not tag_evidence(r)
+}
+
+tag_evidence(r) if {
+	some key in ["tags", "tags_all"]
+	key in object.keys(r.values)
+}
+
+tag_evidence(r) if {
+	some key in ["tags", "tags_all"]
+	object.get(r.unknown, key, false) != false
+}
+
+checked(r) if {
+	context_valid
+	plan_valid
+	ordinary(r)
+}
+
+# Configuration/association resources with no independent tag API. Keeping this
+# explicit prevents a new AWS resource with an unknown schema from silently passing.
+untaggable := {
+	"aws_identitystore_group",
+	"aws_securityhub_account", "aws_securityhub_action_target", "aws_securityhub_finding_aggregator", "aws_securityhub_standards_subscription",
+	"aws_config_configuration_recorder", "aws_config_configuration_recorder_status", "aws_config_delivery_channel", "aws_inspector2_enabler",
+	"aws_iam_access_key", "aws_iam_account_password_policy", "aws_scheduler_schedule",
+	"aws_route", "aws_route_table_association", "aws_main_route_table_association",
+	"aws_security_group_rule", "aws_iam_role_policy_attachment", "aws_iam_user_policy_attachment",
+	"aws_iam_group_policy_attachment", "aws_iam_policy_attachment", "aws_iam_role_policy",
+	"aws_iam_user_policy", "aws_iam_group_policy", "aws_iam_group", "aws_iam_group_membership", "aws_iam_user_group_membership",
+	"aws_lambda_permission", "aws_route53_record", "aws_acm_certificate_validation", "aws_efs_mount_target", "aws_kms_alias",
+	"aws_s3_bucket_policy", "aws_s3_bucket_public_access_block", "aws_s3_bucket_acl", "aws_s3_bucket_ownership_controls",
+	"aws_s3_bucket_server_side_encryption_configuration", "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_versioning",
+	"aws_s3_bucket_notification", "aws_s3_bucket_cors_configuration", "aws_s3_bucket_logging", "aws_s3_bucket_replication_configuration",
+	"aws_secretsmanager_secret_version", "aws_sqs_queue_policy", "aws_sns_topic_policy", "aws_sns_topic_subscription",
+	"aws_cloudwatch_event_target", "aws_ssoadmin_account_assignment", "aws_ssoadmin_managed_policy_attachment",
+	"aws_cloudwatch_log_stream", "aws_backup_selection", "aws_lambda_layer_version",
+}
+
+# Known independently taggable resources: absence of a tag map is a violation.
+# Known taggable resource types support independent tags.
+known_taggable := {
+	"aws_vpc", "aws_default_network_acl", "aws_default_route_table", "aws_default_security_group", "aws_egress_only_internet_gateway", "aws_subnet", "aws_security_group", "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule",
+	"aws_route_table", "aws_internet_gateway", "aws_nat_gateway", "aws_eip", "aws_network_acl", "aws_network_interface",
+	"aws_instance", "aws_ebs_volume", "aws_ebs_snapshot", "aws_ami", "aws_launch_template", "aws_vpc_endpoint", "aws_vpc_peering_connection",
+	"aws_vpn_gateway", "aws_vpn_connection", "aws_customer_gateway", "aws_ec2_transit_gateway", "aws_ec2_transit_gateway_vpc_attachment",
+	"aws_eks_cluster", "aws_eks_node_group", "aws_eks_fargate_profile", "aws_eks_addon", "aws_kms_key", "aws_kms_replica_key",
+	"aws_secretsmanager_secret", "aws_acm_certificate", "aws_securityhub_hub", "aws_cloudwatch_log_group",
+	"aws_backup_vault", "aws_backup_plan", "aws_bedrockagent_agent", "aws_bedrockagent_knowledge_base",
+	"aws_s3_bucket", "aws_sqs_queue", "aws_sns_topic", "aws_lambda_function", "aws_efs_file_system", "aws_efs_access_point",
+	"aws_lb", "aws_lb_target_group", "aws_lb_listener", "aws_lb_listener_rule", "aws_alb", "aws_elb", "aws_autoscaling_group",
+	"aws_db_instance", "aws_rds_cluster", "aws_rds_cluster_instance", "aws_db_subnet_group", "aws_db_parameter_group", "aws_rds_cluster_parameter_group",
+	"aws_elasticache_cluster", "aws_elasticache_replication_group", "aws_elasticache_subnet_group", "aws_mq_broker", "aws_msk_cluster",
+	"aws_ecr_repository", "aws_dynamodb_table", "aws_cloudfront_distribution", "aws_route53_zone", "aws_sfn_state_machine", "aws_apigatewayv2_api", "aws_api_gateway_rest_api",
+	"aws_iam_role", "aws_iam_user", "aws_iam_policy", "aws_cloudwatch_metric_alarm", "aws_cloudwatch_event_rule", "aws_ssm_parameter",
+}
+
+tag_source(r) := "tags_all" if prefer_tags_all(r)
+tag_source(r) := "tags" if not prefer_tags_all(r)
+prefer_tags_all(r) if "tags_all" in object.keys(r.values)
+prefer_tags_all(r) if object.get(r.unknown, "tags_all", false) != false
+
+tag_map(r) := r.values[tag_source(r)] if {
+	is_object(r.values[tag_source(r)])
+	r.type != "aws_autoscaling_group"
+}
+
+tag_map(r) := {item.key: item.value | some item in r.values.tag; is_string(item.key); is_string(item.value)} if {
+	r.type == "aws_autoscaling_group"
+	is_array(r.values.tag)
+	asg_keys_unique(r)
+}
+
+asg_keys_unique(r) if {
+	count(r.values.tag) == count({item.key | some item in r.values.tag; is_string(item.key)})
+}
+
+has_map(r) if is_object(tag_map(r))
+should_check_tags(r) if has_map(r)
+should_check_tags(r) if r.type in known_taggable
+unknown(r, _) if r.unknown == true
+unknown(r, _) if object.get(r.unknown, tag_source(r), false) == true
+unknown(r, key) if object.get(object.get(r.unknown, tag_source(r), {}), key, false) == true
+
+# Terraform may retain false leaves and empty containers in unknown masks.
+# ASG tag blocks are a set: positional masks cannot reliably identify keys.
+# Any real unknown leaf therefore produces a coverage diagnostic below, while
+# known mandatory values are still checked without labeling them UNKNOWN.
+asg_mask(r) := object.get(r.unknown, "tag", false)
+asg_mask_node_valid(value) if is_object(value)
+asg_mask_node_valid(value) if is_array(value)
+asg_mask_node_valid(value) if is_boolean(value)
+asg_mask_valid(r) if {
+	count({path | walk(asg_mask(r), [path, value]); not asg_mask_node_valid(value)}) == 0
+}
+
+violations contains sprintf("%s: ASG_UNKNOWN_MASK_INVALID expected only boolean leaves in tag unknown mask containers", [r.address]) if {
+	some r in resources
+	checked(r)
+	r.type == "aws_autoscaling_group"
+	not asg_mask_valid(r)
+}
+
+violations contains sprintf("%s: ASG_UNKNOWN_COVERAGE_GAP expected all ASG tag blocks known; unknown set entries cannot reliably correlate to required keys", [r.address]) if {
+	some r in resources
+	checked(r)
+	r.type == "aws_autoscaling_group"
+	walk(asg_mask(r), [_, true])
+}
+
+required_keys := {"Customer", "ManageLevel", "Environment", "Owner", "ManagedBy"}
+owner_teams := {"CloudTeam", "InfrastructureTeam", "DasMetaTeam"}
+
+expected(_, "Customer") := configuration.customer
+expected(_, "Owner") := "one of CloudTeam, InfrastructureTeam, DasMetaTeam"
+expected(_, "ManagedBy") := "Terraform"
+expected(_, "Environment") := environment
+expected(_, "ManageLevel") := level
+
+tag_correct(r, key, value) if {
+	tag_value_valid(key, tag_map(r)[key], value)
+	not unknown(r, key)
+}
+
+tag_value_valid(key, actual, expected_value) if {
+	key != "Owner"
+	is_string(actual)
+	actual == expected_value
+}
+
+tag_value_valid("Owner", actual, _) if {
+	is_string(actual)
+	actual in owner_teams
+}
+
+violations contains sprintf("%s: %s expected %s (missing, empty, incorrect or UNKNOWN)", [r.address, key, value]) if {
+	some r in resources
+	checked(r)
+	should_check_tags(r)
+	some key in required_keys
+	value := expected(r, key)
+	not tag_correct(r, key, value)
+}
+
+violations contains sprintf("%s: TAG_SCHEMA_COVERAGE_GAP expected confirmed tag schema or explicit untaggable classification for %s", [r.address, r.type]) if {
+	some r in resources
+	checked(r)
+	not has_map(r)
+	not r.type in known_taggable
+}
+
+violations contains sprintf("%s: TAG_SCHEMA_INVALID expected tags_all/tags object", [r.address]) if {
+	some r in resources
+	checked(r)
+	r.type != "aws_autoscaling_group"
+	source := tag_source(r)
+	source in object.keys(r.values)
+	not is_object(r.values[source])
+}
+
+violations contains sprintf("%s: ASG_TAGS_INVALID expected unique key/value entries and propagate_at_launch true for all required tags", [r.address]) if {
+	some r in resources
+	checked(r)
+	r.type == "aws_autoscaling_group"
+	not asg_valid(r)
+}
+
+asg_valid(r) if {
+	is_array(r.values.tag)
+	every item in r.values.tag { is_object(item); is_string(item.key); is_string(item.value); is_boolean(item.propagate_at_launch)}
+	asg_keys_unique(r)
+	every key in required_keys { some item in r.values.tag; item.key == key; item.propagate_at_launch == true}
+}
+
+# A single-tag writer cannot establish target-wide compliance. Also inspect
+# deletion of required tags, which ordinary resource deletion intentionally skips.
+single_tag(r) if {
+	context_valid
+	plan_valid
+	aws_resource(r)
+	r.type == "aws_ec2_tag"
+}
+
+violations contains sprintf("%s: TARGET_TAG_COVERAGE_GAP expected full target tag validation; aws_ec2_tag exposes one tag only", [r.address]) if {
+	some r in resources
+	single_tag(r)
+	active(r)
+}
+
+violations contains sprintf("%s: %s expected %s for required tag write", [r.address, key, value]) if {
+	some r in resources
+	single_tag(r)
+	active(r)
+	key := r.values.key
+	key in required_keys
+	value := expected(r, key)
+	not single_write_valid(r, key, value)
+}
+
+single_write_valid(r, key, value) if {
+	tag_value_valid(key, r.values.value, value)
+	object.get(r.unknown, "key", false) == false
+	object.get(r.unknown, "value", false) == false
+}
+
+violations contains sprintf("%s: REQUIRED_TAG_REMOVAL expected required %s tag retained on target", [r.address, r.before.key]) if {
+	some r in resources
+	single_tag(r)
+	"delete" in r.actions
+	r.before.key in required_keys
+}
+
+decision := {"deny": deny, "scoped": scoped_value, "checked_aws_resources": count({r.address | some r in resources; checked(r)}), "excluded_resources": count({r.address | some r in resources; not checked(r)}), "coverage_gaps": sort({message | some message in deny; contains(message, "GAP")})}
+scoped_value if scoped
+
+else := false

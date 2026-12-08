@@ -24,6 +24,29 @@ After another apply is run from local and resulting code is committed to git rep
 4. Terraform apply will create workspaces and code (by default in _terraform folder).
 5. Commit/Push the code and TFC will pick up and apply changes as requested.
 
+### VCS run triggers
+
+For each YAML-managed workspace connected to VCS, the driver sets two run
+trigger patterns. For example, `environments/dev/bucket.yaml` produces
+`/environments/dev/bucket.yaml` and `/_terraform/environments/dev/bucket/**/*`.
+A commit that changes either path can start that workspace's run.
+
+`targetdir` is the local directory that corresponds to the repository-relative
+`rootdir`. When the YAML directory is outside that checkout, Terraform Cloud
+uses its default working-directory filter.
+
+Commit YAML updates and regenerated Terraform files together so the triggered
+run uses the updated configuration. Applying the driver also configures these
+patterns on existing YAML-managed VCS workspaces, narrowing which repository
+changes start their runs. This behavior applies independently of
+`tagging_policy.enabled`, including when the tagging policy is disabled.
+
+Shared-only changes, such as an `_.yaml` file or another shared configuration
+path, do not match a workspace's YAML/generated-directory patterns. Regenerate
+the affected workspaces and publish the changed generated files, or explicitly
+trigger fresh runs for every affected workspace. A shared-only commit does not
+automatically fan out to those workspaces.
+
 ## basic example
 ```hcl
 module "cloud" {
@@ -105,7 +128,7 @@ git config --global core.hooksPath ./githooks
 
 | Name | Version |
 |------|---------|
-| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | 0.79.0 |
+| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | 0.82.0 |
 
 ## Modules
 
@@ -121,6 +144,8 @@ git config --global core.hooksPath ./githooks
 | Name | Type |
 |------|------|
 | [tfe_oauth_client.this](https://registry.terraform.io/providers/hashicorp/tfe/latest/docs/resources/oauth_client) | resource |
+| [tfe_policy.tagging](https://registry.terraform.io/providers/hashicorp/tfe/latest/docs/resources/policy) | resource |
+| [tfe_policy_set.tagging](https://registry.terraform.io/providers/hashicorp/tfe/latest/docs/resources/policy_set) | resource |
 
 ## Inputs
 
@@ -137,6 +162,7 @@ git config --global core.hooksPath ./githooks
 | <a name="input_git_token"></a> [git\_token](#input\_git\_token) | The vsc(github, gitlab, ...) personal access token. TFC oauth token can be created manually or externally and oken supplied via this variable. | `string` | `""` | no |
 | <a name="input_org"></a> [org](#input\_org) | The terraform cloud org name | `string` | n/a | yes |
 | <a name="input_rootdir"></a> [rootdir](#input\_rootdir) | The directory on git repo where the workspaces creator main.tf file located | `string` | `"./_terraform/"` | no |
+| <a name="input_tagging_policy"></a> [tagging\_policy](#input\_tagging\_policy) | Native OPA tagging policy for driver-managed account/environment/product workspaces, enabled and advisory by default. Customer is required unless explicitly disabled. | <pre>object({<br/>    enabled          = optional(bool, true)<br/>    customer         = optional(string)<br/>    environments     = optional(set(string), ["dev", "stage", "int", "prod", "pre-prod", "root"])<br/>    enforcement_mode = optional(string, "advisory")<br/>    opa_version      = optional(string, "1.7.1")<br/>  })</pre> | `{}` | no |
 | <a name="input_targetdir"></a> [targetdir](#input\_targetdir) | The directory where tf cloud workspace corresponding workspaces will be created | `string` | `"./../_terraform/"` | no |
 | <a name="input_tfe_token_variable_set"></a> [tfe\_token\_variable\_set](#input\_tfe\_token\_variable\_set) | The tfe token variable set configs, this token can be used for tfe provider auth in workspaces to create tfe resources like additional variable sets. | <pre>object({<br/>    enabled = optional(bool, true)<br/>    name    = optional(string, "tfe-token")<br/>  })</pre> | `{}` | no |
 | <a name="input_token"></a> [token](#input\_token) | The terraform cloud token | `string` | n/a | yes |
@@ -144,5 +170,230 @@ git config --global core.hooksPath ./githooks
 
 ## Outputs
 
-No outputs.
+| Name | Description |
+|------|-------------|
+| <a name="output_tagging_policy_id"></a> [tagging\_policy\_id](#output\_tagging\_policy\_id) | Native tagging policy ID, or null when tagging\_policy.enabled is false. |
+| <a name="output_tagging_policy_set_id"></a> [tagging\_policy\_set\_id](#output\_tagging\_policy\_set\_id) | Native tagging policy set ID, or null when tagging\_policy.enabled is false. |
 <!-- END OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
+
+## Managed AWS tagging policy: breaking upgrade
+
+The native OPA policy is **enabled by default**. This is a breaking change for
+existing consumers: every consuming repository must supply
+`tagging_policy.customer` or explicitly set `tagging_policy = { enabled = false }`
+before upgrading. Omitting both fails customer validation. The organization must
+already exist; the driver uses its existing `org` input. Customer configuration
+stays in the **consuming repository's Terraform module call**:
+
+```hcl
+module "terraform_cloud" {
+  # Existing source, org, token and other driver settings...
+  tagging_policy = {
+    customer = "example-customer" # Required Customer tag value for this driver instance
+  }
+}
+```
+
+See [the complete module-call example](examples/tagging-policy/main.tf). The
+feature defaults to enabled with advisory enforcement. When enabled,
+Terraform manages `plat-002-required-tags` and its `plat-002-tagging` policy set
+through native TFE resources. `tagging_policy_id` and `tagging_policy_set_id`
+return their identifiers, or null while disabled. No organization is created.
+
+Advisory failures report findings without blocking apply.
+For blocking enforcement, explicitly set `enforcement_mode = "mandatory"`; the
+organization must permit mandatory policies. Policy-set overrides are disabled.
+
+| Setting inside `tagging_policy` | Default | Purpose |
+|---|---|---|
+| `enabled` | `true` | Create and attach the policy; set `false` to opt out |
+| `customer` | `null` | Required nonempty `Customer` tag value when enabled |
+| `environments` | `["dev", "stage", "int", "prod", "pre-prod", "root"]` | Allowed environment tokens; letters, digits and hyphens, starting with a letter or digit |
+| `enforcement_mode` | `"advisory"` | OPA `advisory` or `mandatory`; advisory reports findings without blocking apply |
+| `opa_version` | `"1.7.1"` | Explicit policy runtime version; `latest` is rejected |
+
+The policy set uses agent policy evaluation, is not overridable, and is attached
+only to workspace IDs created by this driver from loader paths beginning with
+`0-accounts/`, `1-environments/` or `2-products/`. New eligible workspaces join on
+a subsequent driver apply. Other driver paths and workspaces outside this module
+are excluded. An empty eligible scope stays empty; the set is never made global.
+
+Workspace names must follow
+`<0-accounts|1-environments>_<environment>_<resource-path>` for account/environment
+workspaces. Products use source paths
+`2-products/<product>/<environment>/<resource-path>`, for example
+`2-products/example/dev/bucket.yaml`. Their expected environment is derived from
+the original loader path and stored in the policy configuration, so underscores
+in product or resource names cannot shift the environment. Missing product source
+context reports `PRODUCT_CONTEXT_CONFIGURATION_GAP` rather than passing.
+
+The policy requires five scalar string tags. Lists below describe allowed values;
+an actual tag value must be one string, never an array.
+
+| Required tag | Expected value |
+|---|---|
+| `Customer` | Exact caller-supplied `tagging_policy.customer`, for example `example-customer` |
+| `ManageLevel` | `account` for `0-accounts`, `environment` for `1-environments`, `product` for `2-products` |
+| `Environment` | The source/workspace environment, also present in the configured allowed set |
+| `Owner` | One of `CloudTeam`, `InfrastructureTeam`, `DasMetaTeam` (exact case) |
+| `ManagedBy` | Exactly `Terraform` |
+
+The default environment set is exactly `dev`, `stage`, `int`, `prod`, `pre-prod`
+and `root`. A different allowed environment does not satisfy the workspace's
+expected environment. An environment outside the configured set reports
+`ENVIRONMENT_CONFIGURATION_GAP`; callers can override the set explicitly.
+An additional `Account` tag is allowed but cannot satisfy `Customer`.
+
+When the policy is enabled, generated AWS provider defaults use
+`ManagedBy = "Terraform"`. The driver does not supply an `Owner` default.
+Supply `Owner` explicitly in each AWS provider's YAML
+`variables.default_tags.tags`, including aliases, or in the applicable resource
+tags. Choose `CloudTeam`, `InfrastructureTeam` or `DasMetaTeam` according to the
+resource's actual owner. Missing, empty or invalid owners remain visible for the
+policy to report. Policy-disabled and standalone workspace defaults retain
+`ManagedBy = "terraform"`; the standalone module's optional
+`provider_default_tags.owner` input remains available for callers that explicitly
+choose a fallback.
+
+Supply `Customer`, `ManageLevel`, `Environment` and `Owner` in the consuming YAML's
+provider `variables.default_tags.tags` (or resource tags). For example, an
+environment workspace with an AWS provider can declare:
+
+```yaml
+providers:
+  - name: aws
+    version: "~> 5.0"
+    variables:
+      region: eu-central-1
+      default_tags:
+        tags:
+          Customer: example-customer
+          ManageLevel: environment
+          Environment: dev
+          Owner: CloudTeam
+```
+
+Resources that inherit these provider defaults receive all five required tags
+when the policy is enabled, including the generated `ManagedBy = "Terraform"`.
+Resource-level tags retain the AWS provider's normal precedence. Auto Scaling tag
+blocks and single-tag resources still need their applicable policy adapter checks;
+provider defaults do not guarantee those separate tag representations are complete.
+The renderer's generated `ManagedBy` takes precedence over a YAML value; enabling
+the policy aligns that generated value with the dictionary.
+
+### Tag changes and staged rollout
+
+Enabling the feature changes generated AWS provider defaults from
+`ManagedBy = "terraform"` to `ManagedBy = "Terraform"`. `Owner` must be supplied
+explicitly; enabling the policy does not infer or add it. Existing YAML provider
+and resource `Owner` values are preserved. After the generated configuration is
+published, subsequent workspace plans can show actual tag updates on affected
+existing taggable AWS resources, including any explicit tags added during
+adoption. Resource-level tags keep their normal provider precedence. Advisory
+enforcement does not prevent or defer these tag updates; it only controls whether
+policy findings block apply.
+
+If a consumer already applied a version that supplied the automatic
+`Owner = "DasMetaTeam"` fallback, set the intended `Owner` explicitly before
+applying regenerated configuration. Otherwise, fresh workspace plans may remove
+the inherited `Owner`, and the policy will report it missing. Existing explicit
+YAML provider or resource `Owner` values continue to be preserved.
+
+A driver plan may show replacement of a renderer `local_file` resource such as
+`providers.tf`. That replacement rewrites a generated file; it does not by itself
+mean an AWS resource will be replaced. Review each consuming workspace's fresh
+plan to determine its infrastructure and tag changes.
+
+Before retagging, review cost allocation and reporting, IAM/ABAC conditions, and
+automation or filters that consume case-sensitive `ManagedBy = "terraform"` or
+`Owner` values. Update those consumers for the intended tags before staging the
+resource applies.
+
+For a staged upgrade:
+
+1. Before the first upgrade, set `tagging_policy = { enabled = false }` if policy
+   adoption and tag changes must wait. This retains the legacy provider defaults
+   (`ManagedBy = "terraform"`, no automatic `Owner`). Disabling a policy already
+   managed by this module can delete its policy and policy-set resources; it is
+   not a pause switch for existing enforcement. Review policy ownership and
+   dependents and approve retirement before disabling an already managed policy.
+2. Set `auto_apply = false` and apply that setting through the normal driver
+   workflow before publishing generated changes, so workspace plans can be
+   reviewed before infrastructure applies.
+3. When ready to adopt, configure the customer and required YAML tags, choose any
+   explicit `Owner` values, and enable the policy with advisory enforcement.
+   Regenerate all Terraform files managed by the driver through the normal
+   consumer workflow.
+4. Publish the YAML and regenerated Terraform files together through the normal
+   review and release flow. Review fresh plans workspace by workspace, including
+   the actual tag changes. Shared-only configuration changes require changed
+   generated files or explicit fresh runs as described under VCS run triggers.
+5. Stage infrastructure applies after reviewing those plans. Move to mandatory
+   enforcement or restore automatic applies only when the rollout is ready.
+
+Publishing this module source alone does not regenerate or apply consuming
+infrastructure.
+
+Additional tags, including `aws-apn-id`, are optional and ignored. Existing
+`aws-apn-id` values may remain; the policy does not require, validate or remove
+them. The five required tags apply consistently across AWS services, including
+IAM roles, CloudWatch alarms and event rules, normal tag maps, Auto Scaling tag
+blocks and single-tag writes/removals.
+
+The [policy template](policies/tagging.rego.tftpl) contains known taggable types
+and explicit tagless configuration/association exceptions, including IAM access
+keys, IAM account password policies, Identity Store groups and Scheduler schedules.
+The confirmed tagless Security Hub account/action target/finding aggregator/standards subscription, Config recorder/status/delivery channel and Inspector2 enabler types are also excluded unless tag evidence appears.
+IAM users, roles and managed policies still require tags. Nested Scheduler ECS task tags do not tag
+the schedule itself. Unknown AWS resource
+types with a complete tag map are checked against the same five-tag dictionary;
+unknown tag schemas produce coverage gaps. This is a plan-time check, not an
+inventory of existing AWS resources.
+
+Checks include no-op resources and nested planned resources, prefer `tags_all`
+over `tags`, and reject unknown required tag values. Pure resource deletions,
+data sources and non-AWS resources are excluded. Auto Scaling tag blocks require
+unique keys and `propagate_at_launch = true` for required tags; unknown set entries
+report a coverage gap. `aws_ec2_tag` checks required tag writes/removals; live
+writes report the inability to establish full target tagging coverage. Removing
+an optional tag such as `aws-apn-id` produces no violation. Malformed input
+and unsupported schemas report diagnostics rather than silently passing.
+
+The HCP Terraform/Terraform Enterprise organization needs policy enforcement
+entitlement, token permissions for policies, policy sets and workspace attachment,
+and support for agent OPA policy evaluation at the selected runtime version.
+OPA 1.7.1 is the tested default. An override must be available on the target
+platform and compatible with Rego v1; the module validates the version's explicit
+format, not runtime availability. Existing Terraform `~> 1.8` and TFE provider
+`~> 0.74` constraints are unchanged. Terraform JSON-encodes configuration before
+embedding it in Rego; no upload script or extra provider is needed.
+
+For an existing manually managed policy/set, coordinate ownership before applying.
+One handover option is to import both into the enabled module's addresses
+`module.terraform_cloud.tfe_policy.tagging[0]` and
+`module.terraform_cloud.tfe_policy_set.tagging[0]`, using the provider's
+`<organization>/<policy-id>` and `<policy-set-id>` import identifiers respectively;
+review the resulting plan. Alternatively, the partner can delete the old manual
+set and policy before the consuming repository applies this module. That sequence
+leaves an enforcement gap until the enabled driver apply creates the replacement.
+Do not leave two independently managed copies attached. Publishing this source
+alone does not update consumers: use a released version containing this feature
+(or the reviewed local source), configure the customer value, and apply through the normal
+consumer workflow. Disabling an already-managed feature plans removal of its
+policy resources.
+
+Credential-free local checks (OPA 1.7.1 must be installed):
+
+```sh
+terraform init -backend=false
+terraform validate
+terraform test -filter=tests/tagging-policy.tftest.hcl
+python3 scripts/test-tagging-policy.py --opa /path/to/opa
+```
+
+The selected Terraform test uses mocked providers and overridden loader/workspace
+modules, including a mock apply to verify computed IDs; it never calls HCP. Other
+integration harnesses in `tests/` may create real resources and are not part of
+this check. The Python runner renders with Terraform in an isolated empty
+configuration, performs strict OPA checks, runs the regression suite and verifies
+literal configuration escaping without customer plan files or credentials.
