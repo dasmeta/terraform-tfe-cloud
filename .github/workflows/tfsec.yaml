@@ -4,9 +4,20 @@ on:
   push:
     branches: [main, master]
 jobs:
-  tfsec-check:
+  terraform-tfsec:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
     steps:
-      - uses: dasmeta/reusable-actions-workflows/tfsec@4.2.0
-    continue-on-error: true
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          version: v1.28.14
+          format: sarif
+          additional_args: --out=tfsec.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        with:
+          sarif_file: tfsec.sarif

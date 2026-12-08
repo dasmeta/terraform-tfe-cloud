@@ -1,0 +1,37 @@
+name: Terraform Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-validate-root:
+    name: terraform-validate (/)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate -no-color
+
+  terraform-validate-workspace:
+    name: terraform-validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: modules/workspace
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate -no-color
