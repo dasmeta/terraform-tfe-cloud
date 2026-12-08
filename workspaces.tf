@@ -18,7 +18,6 @@ module "workspaces" {
 
   provider_default_tags = {
     managed_by = var.tagging_policy.enabled ? "Terraform" : "terraform"
-    owner      = var.tagging_policy.enabled ? "DasMetaTeam" : null
   }
 
   workspace = {

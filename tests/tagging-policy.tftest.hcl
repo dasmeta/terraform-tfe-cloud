@@ -260,7 +260,7 @@ run "generated_tags_policy_enabled" {
   }
 }
 
-run "generated_owner_default_enabled" {
+run "generated_owner_absent_enabled" {
   command = plan
   variables { tagging_policy = { enabled = true, customer = "example-customer" } }
   override_module {
@@ -269,21 +269,27 @@ run "generated_owner_default_enabled" {
       yaml_files = {
         "1-environments/root/generated-owner" = {
           source = "example/vpc/aws", version = "1.0.0", variables = {}
-          providers = [{ name = "aws", version = "~> 5.0", variables = {
-            region       = "eu-central-1"
-            default_tags = { tags = { Customer = "example-customer", ManageLevel = "environment", Environment = "root" } }
-          } }]
+          providers = [
+            { name = "aws", version = "~> 5.0", variables = {
+              region       = "eu-central-1"
+              default_tags = { tags = { Customer = "example-customer", ManageLevel = "environment", Environment = "root" } }
+            } },
+            { name = "aws", alias = "virginia", version = "~> 5.0", variables = {
+              region       = "us-east-1"
+              default_tags = { tags = { Customer = "example-customer", ManageLevel = "environment", Environment = "root" } }
+            } }
+          ]
         }
       }
     }
   }
   assert {
     condition     = length(module.workspaces) == 1 && length(tfe_policy.tagging) == 1
-    error_message = "Expose actual generated AWS fallback tags in the enabled mocked plan."
+    error_message = "Expose generated AWS providers and aliases without injecting Owner when policy is enabled."
   }
 }
 
-run "generated_owner_default_disabled" {
+run "generated_owner_absent_disabled" {
   command = plan
   variables { tagging_policy = { enabled = false } }
   override_module {

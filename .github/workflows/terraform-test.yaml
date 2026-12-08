@@ -6,17 +6,24 @@ on:
 jobs:
   terraform-test:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     strategy:
       matrix:
         path:
           - /
 
     steps:
-      - uses: dasmeta/reusable-actions-workflows/terraform-test@4.2.0
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
         with:
-          aws-region: ${{ secrets.AWS_REGION}}
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          path: ${{ matrix.path }}
-        continue-on-error: true
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+      - name: Initialize root module without a backend
+        run: terraform init -backend=false -input=false
+      - name: Test managed tagging policy with mocked providers
+        run: terraform test -filter=tests/tagging-policy.tftest.hcl
+      - name: Initialize workspace module without a backend
+        run: terraform -chdir=modules/workspace init -backend=false -input=false
+      - name: Test provider defaults and VCS triggers with mocked providers
+        run: terraform -chdir=modules/workspace test -filter=tests/provider-default-tags.tftest.hcl -filter=tests/vcs-trigger-patterns.tftest.hcl

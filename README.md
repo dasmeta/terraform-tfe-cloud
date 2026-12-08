@@ -37,7 +37,15 @@ uses its default working-directory filter.
 
 Commit YAML updates and regenerated Terraform files together so the triggered
 run uses the updated configuration. Applying the driver also configures these
-patterns on existing YAML-managed VCS workspaces.
+patterns on existing YAML-managed VCS workspaces, narrowing which repository
+changes start their runs. This behavior applies independently of
+`tagging_policy.enabled`, including when the tagging policy is disabled.
+
+Shared-only changes, such as an `_.yaml` file or another shared configuration
+path, do not match a workspace's YAML/generated-directory patterns. Regenerate
+the affected workspaces and publish the changed generated files, or explicitly
+trigger fresh runs for every affected workspace. A shared-only commit does not
+automatically fan out to those workspaces.
 
 ## basic example
 ```hcl
@@ -168,11 +176,14 @@ git config --global core.hooksPath ./githooks
 | <a name="output_tagging_policy_set_id"></a> [tagging\_policy\_set\_id](#output\_tagging\_policy\_set\_id) | Native tagging policy set ID, or null when tagging\_policy.enabled is false. |
 <!-- END OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
 
-## Optional managed AWS tagging policy
+## Managed AWS tagging policy: breaking upgrade
 
-Enable the native OPA policy in the **consuming repository's Terraform module
-call**. The organization must already exist; the driver uses its existing `org`
-input. Customer configuration stays in the consuming repository:
+The native OPA policy is **enabled by default**. This is a breaking change for
+existing consumers: every consuming repository must supply
+`tagging_policy.customer` or explicitly set `tagging_policy = { enabled = false }`
+before upgrading. Omitting both fails customer validation. The organization must
+already exist; the driver uses its existing `org` input. Customer configuration
+stays in the **consuming repository's Terraform module call**:
 
 ```hcl
 module "terraform_cloud" {
@@ -189,9 +200,7 @@ Terraform manages `plat-002-required-tags` and its `plat-002-tagging` policy set
 through native TFE resources. `tagging_policy_id` and `tagging_policy_set_id`
 return their identifiers, or null while disabled. No organization is created.
 
-Existing consumers must supply `tagging_policy.customer` or explicitly set
-`tagging_policy = { enabled = false }`. Omitting the configuration fails customer
-validation. Advisory failures report findings without blocking apply.
+Advisory failures report findings without blocking apply.
 For blocking enforcement, explicitly set `enforcement_mode = "mandatory"`; the
 organization must permit mandatory policies. Policy-set overrides are disabled.
 
@@ -236,22 +245,94 @@ expected environment. An environment outside the configured set reports
 An additional `Account` tag is allowed but cannot satisfy `Customer`.
 
 When the policy is enabled, generated AWS provider defaults use
-`ManagedBy = "Terraform"` and default `Owner` to `DasMetaTeam`. Explicit `Owner`
-values in each AWS provider's YAML `variables.default_tags.tags` override that
-fallback independently, including for aliases. For example, set `Owner: CloudTeam`
-or `Owner: InfrastructureTeam` there. Explicit empty or invalid owners remain
-visible for the policy to report. Policy-disabled and standalone workspace defaults
-retain `ManagedBy = "terraform"` and add no `Owner` fallback.
+`ManagedBy = "Terraform"`. The driver does not supply an `Owner` default.
+Supply `Owner` explicitly in each AWS provider's YAML
+`variables.default_tags.tags`, including aliases, or in the applicable resource
+tags. Choose `CloudTeam`, `InfrastructureTeam` or `DasMetaTeam` according to the
+resource's actual owner. Missing, empty or invalid owners remain visible for the
+policy to report. Policy-disabled and standalone workspace defaults retain
+`ManagedBy = "terraform"`; the standalone module's optional
+`provider_default_tags.owner` input remains available for callers that explicitly
+choose a fallback.
 
-Supply `Customer`, `ManageLevel` and `Environment` in the consuming YAML's provider
-`variables.default_tags.tags` (or resource tags). Resources that inherit AWS provider
-defaults then receive the five required tags without an explicit `Owner`.
+Supply `Customer`, `ManageLevel`, `Environment` and `Owner` in the consuming YAML's
+provider `variables.default_tags.tags` (or resource tags). For example, an
+environment workspace with an AWS provider can declare:
+
+```yaml
+providers:
+  - name: aws
+    version: "~> 5.0"
+    variables:
+      region: eu-central-1
+      default_tags:
+        tags:
+          Customer: example-customer
+          ManageLevel: environment
+          Environment: dev
+          Owner: CloudTeam
+```
+
+Resources that inherit these provider defaults receive all five required tags
+when the policy is enabled, including the generated `ManagedBy = "Terraform"`.
 Resource-level tags retain the AWS provider's normal precedence. Auto Scaling tag
 blocks and single-tag resources still need their applicable policy adapter checks;
 provider defaults do not guarantee those separate tag representations are complete.
 The renderer's generated `ManagedBy` takes precedence over a YAML value; enabling
-the policy aligns that generated value with the dictionary. This local change
-has not regenerated or applied any consuming infrastructure.
+the policy aligns that generated value with the dictionary.
+
+### Tag changes and staged rollout
+
+Enabling the feature changes generated AWS provider defaults from
+`ManagedBy = "terraform"` to `ManagedBy = "Terraform"`. `Owner` must be supplied
+explicitly; enabling the policy does not infer or add it. Existing YAML provider
+and resource `Owner` values are preserved. After the generated configuration is
+published, subsequent workspace plans can show actual tag updates on affected
+existing taggable AWS resources, including any explicit tags added during
+adoption. Resource-level tags keep their normal provider precedence. Advisory
+enforcement does not prevent or defer these tag updates; it only controls whether
+policy findings block apply.
+
+If a consumer already applied a version that supplied the automatic
+`Owner = "DasMetaTeam"` fallback, set the intended `Owner` explicitly before
+applying regenerated configuration. Otherwise, fresh workspace plans may remove
+the inherited `Owner`, and the policy will report it missing. Existing explicit
+YAML provider or resource `Owner` values continue to be preserved.
+
+A driver plan may show replacement of a renderer `local_file` resource such as
+`providers.tf`. That replacement rewrites a generated file; it does not by itself
+mean an AWS resource will be replaced. Review each consuming workspace's fresh
+plan to determine its infrastructure and tag changes.
+
+Before retagging, review cost allocation and reporting, IAM/ABAC conditions, and
+automation or filters that consume case-sensitive `ManagedBy = "terraform"` or
+`Owner` values. Update those consumers for the intended tags before staging the
+resource applies.
+
+For a staged upgrade:
+
+1. Before the first upgrade, set `tagging_policy = { enabled = false }` if policy
+   adoption and tag changes must wait. This retains the legacy provider defaults
+   (`ManagedBy = "terraform"`, no automatic `Owner`). Disabling a policy already
+   managed by this module can delete its policy and policy-set resources; it is
+   not a pause switch for existing enforcement. Review policy ownership and
+   dependents and approve retirement before disabling an already managed policy.
+2. Set `auto_apply = false` and apply that setting through the normal driver
+   workflow before publishing generated changes, so workspace plans can be
+   reviewed before infrastructure applies.
+3. When ready to adopt, configure the customer and required YAML tags, choose any
+   explicit `Owner` values, and enable the policy with advisory enforcement.
+   Regenerate all Terraform files managed by the driver through the normal
+   consumer workflow.
+4. Publish the YAML and regenerated Terraform files together through the normal
+   review and release flow. Review fresh plans workspace by workspace, including
+   the actual tag changes. Shared-only configuration changes require changed
+   generated files or explicit fresh runs as described under VCS run triggers.
+5. Stage infrastructure applies after reviewing those plans. Move to mandatory
+   enforcement or restore automatic applies only when the rollout is ready.
+
+Publishing this module source alone does not regenerate or apply consuming
+infrastructure.
 
 Additional tags, including `aws-apn-id`, are optional and ignored. Existing
 `aws-apn-id` values may remain; the policy does not require, validate or remove
