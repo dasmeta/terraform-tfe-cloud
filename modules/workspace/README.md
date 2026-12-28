@@ -22,6 +22,19 @@ to enable pre commit hooks run:
 git config core.hooksPath githooks
 ```
 
+### State consumers
+
+Set `workspace.global_remote_state = false` and pass an explicit set of HCP
+workspace IDs as `workspace.remote_state_consumer_ids` to disable project-wide
+sharing and allow only those consumers. An empty set denies all consumers.
+The default leaves the consumer list unmanaged and enables organization-wide sharing.
+
+### Local execution
+
+Set `workspace.execution_mode = "local"` for CLI runs that store state in HCP.
+Provide credentials on the CLI host. Local execution disables remote auto-apply
+and cannot use an agent pool. Use `"remote"` to return to hosted execution.
+
 ### Agent pool assignment
 
 You can assign a managed workspace to a Terraform Cloud agent pool by passing
@@ -54,7 +67,7 @@ agent-pool lookup.
 
 | Name | Version |
 |------|---------|
-| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | 0.79.0 |
+| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | ~> 0.74 |
 
 ## Modules
 
@@ -91,7 +104,7 @@ agent-pool lookup.
 | <a name="input_terraform_version"></a> [terraform\_version](#input\_terraform\_version) | The required\_version variable value for terraform{} block in versions.tf | `string` | `">= 1.3.0"` | no |
 | <a name="input_variable_set_ids"></a> [variable\_set\_ids](#input\_variable\_set\_ids) | The list of variable set ids to attach to workspace TODO: for backward compatibility we keep both variable\_set\_ids and variable\_sets, but variable\_sets is the preferred way to attach variable sets to workspace, it is supposed variable\_set\_ids will be removed | `list(string)` | `[]` | no |
 | <a name="input_variable_sets"></a> [variable\_sets](#input\_variable\_sets) | The list of variable set names to attach to workspace. TODO: for backward compatibility we keep both variable\_set\_ids and variable\_sets, but variable\_sets is the preferred way to attach variable sets to workspace, it is supposed variable\_set\_ids will be removed | `list(string)` | `[]` | no |
-| <a name="input_workspace"></a> [workspace](#input\_workspace) | Terraform cloud workspace configurations | <pre>object({<br/>    org                 = string<br/>    tags                = optional(list(string), null)<br/>    description         = optional(string, null)<br/>    directory           = optional(string, "./") # this seems supposed to be the root directory of git repo<br/>    global_remote_state = optional(bool, true)   # allow org workspaces access to this workspace state, TODO: there is a way to implement specific workspaces whitelisting using remote_state_consumer_ids, needs apply and testing<br/>    project             = optional(string, null) # name of the project to be created and where the workspace should be created<br/>    project_id          = optional(string, null) # ID of the project which already exists, if none of project and project_id is provided Default Project is used for storing workspaces<br/>    agent_pool_name     = optional(string, null) # name of the agent pool to be used for the workspace<br/>    execution_mode      = optional(string, null) # requested execution mode for workspace settings (agent/remote), null means module default handling<br/>  })</pre> | n/a | yes |
+| <a name="input_workspace"></a> [workspace](#input\_workspace) | Terraform cloud workspace configurations | <pre>object({<br/>    org                       = string<br/>    tags                      = optional(list(string), null)<br/>    description               = optional(string, null)<br/>    directory                 = optional(string, "./") # this seems supposed to be the root directory of git repo<br/>    global_remote_state       = optional(bool, true)   # Legacy default grants organization-wide state access.<br/>    remote_state_consumer_ids = optional(set(string))  # Explicit workspace IDs, or [] to deny all consumers.<br/>    project                   = optional(string, null) # name of the project to be created and where the workspace should be created<br/>    project_id                = optional(string, null) # ID of the project which already exists, if none of project and project_id is provided Default Project is used for storing workspaces<br/>    agent_pool_name           = optional(string, null) # name of the agent pool to be used for the workspace<br/>    execution_mode            = optional(string, null) # Local or remote execution. An agent pool selects agent mode.<br/>  })</pre> | n/a | yes |
 
 ## Outputs
 

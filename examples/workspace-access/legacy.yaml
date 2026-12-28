@@ -1,0 +1,4 @@
+source: dasmeta/modules/aws//modules/nlb
+version: 2.19.0
+variables: {}
+output: {}

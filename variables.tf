@@ -74,17 +74,23 @@ variable "git_oauth_client_name" {
 # Cloud Access (goes to shared variable set, should be adjusted)
 variable "aws" {
   type = object({
-    enabled           = optional(bool, true)                # Controls AWS credentials variable set creation
-    variable_set_name = optional(string, "aws_credentials") # Target AWS variable set name
-    access_key_id     = optional(string, "")                # AWS access key ID value
-    secret_access_key = optional(string, "")                # AWS secret access key value
-    session_token     = optional(string, "")                # AWS session token value
-    security_token    = optional(string, "")                # AWS security token value
-    default_region    = optional(string, "")                # AWS default region value
-    region            = optional(string, "")                # AWS region value
+    enabled              = optional(bool, true)                # Controls AWS credentials variable set creation
+    preserve_credentials = optional(bool, false)               # Keep existing sensitive values after explicit address moves
+    variable_set_name    = optional(string, "aws_credentials") # Target AWS variable set name
+    access_key_id        = optional(string, "")                # AWS access key ID value
+    secret_access_key    = optional(string, "")                # AWS secret access key value
+    session_token        = optional(string, "")                # AWS session token value
+    security_token       = optional(string, "")                # AWS security token value
+    default_region       = optional(string, "")                # AWS default region value
+    region               = optional(string, "")                # AWS region value
   })
   default     = {}
   description = "The aws env variables set used as default in all workspaces"
+
+  validation {
+    condition     = !var.aws.preserve_credentials || var.aws.enabled
+    error_message = "Preserving AWS credentials requires the existing AWS variable set to remain enabled."
+  }
 }
 
 variable "tfe_token_variable_set" {

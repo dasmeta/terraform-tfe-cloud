@@ -51,6 +51,46 @@ Precedence is workspace override first, then enabled group default, otherwise un
 - If no explicit execution mode is provided and no agent pool is set, execution mode is left `null` (unset).
 - Workspace-level settings take precedence over organization default settings.
 
+### Branch and local execution
+
+Set either option independently in the workspace YAML.
+
+```yaml
+workspace:
+  git_branch: release/example
+  execution_mode: local
+```
+
+Omitting `git_branch` uses the driver's repository branch setting. Review pinned
+branches before deleting them. Local mode retains HCP state and disables remote
+runs and auto-apply. The CLI operator supplies the provider credentials. HCP
+workspace variables and variable sets do not supply values to local runs.
+Use `execution_mode: remote` to restore remote runs explicitly. An agent pool
+requires agent mode or an omitted execution mode.
+
+### State access for a single workspace
+
+Put access settings under `workspace` in the producer's YAML. Use the consumer's
+HCP Terraform workspace ID, including the `ws-` prefix.
+
+```yaml
+workspace:
+  global_remote_state: false
+  remote_state_consumer_ids:
+    - ws-0123456789abcdef
+```
+
+An explicit list disables project-wide sharing and replaces the set of consumers.
+Use `remote_state_consumer_ids: []` with `global_remote_state: false` to allow
+no consumers. Omit the list to leave the project and consumer settings unmanaged.
+For compatibility, omitting `global_remote_state` still grants organization-wide
+access. The driver rejects an explicit list with that default.
+
+For workspaces that use separate AWS credentials, set
+`workspace.attach_aws_credentials: false`. This skips the default AWS assignment
+only for that workspace. Explicit variable sets still apply. Review attachment
+indices if you change this setting on an existing workspace.
+
 ### AWS variable set toggle
 
 - `aws.enabled` controls whether the default AWS credentials variable set is created.
@@ -73,6 +113,18 @@ aws = {
 }
 ```
 
+### Preserve existing AWS credentials
+
+Set `aws.preserve_credentials = true` only when the shared set and all four
+sensitive credentials are already managed in state. Include the four
+[address moves](examples/preserve-credentials) in the same change. Stop for
+any variable creation, update or deletion. Both region values remain managed.
+
+Preservation ignores future credential values from the caller. The team that
+owns the shared credentials must maintain and rotate them separately. This
+setting neither refreshes expired sessions nor removes historical state values.
+Existing callers retain normal credential management by default.
+
 ## ToDo
 1. Modify module to not create workspace immediately but only when code is committed (this might create issue with race condition, workspaces can be created but TFC might have had already tried to execute code).
 2. There is an issue with some providers (more details in jira).
@@ -80,7 +132,23 @@ aws = {
 4. The aws integration is very tight and aws supposed as base/common provider, so that aws credentials tf cloud variable set being created automatically. Consider to have aws variable-set creations optional/configurable and support more providers.
 5. When we have more aws account beside root like dev/prod we have to create separate variable sets with each accounts separate dedicated user. This makes it not possible to have custom managed access permissions for aws sso signed-in users. Find better solution.
 
+## Documentation
+
+- [Workspace access examples](examples/workspace-access)
+- [Workspace module](modules/workspace/README.md)
+- [Changelog](CHANGELOG.md)
+
 ## For module developers
+
+Run the access tests with mocked HCP Terraform resources and no backend.
+
+```sh
+terraform init -backend=false
+terraform validate
+terraform test -filter=tests/workspace-access.tftest.hcl
+terraform test -filter=tests/credential-preservation.tftest.hcl
+```
+
 1. To enable custom Git hooks for this repository, run the following command in your terminal
 ```bash
 git config --global core.hooksPath ./githooks
@@ -105,7 +173,7 @@ git config --global core.hooksPath ./githooks
 
 | Name | Version |
 |------|---------|
-| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | 0.79.0 |
+| <a name="provider_tfe"></a> [tfe](#provider\_tfe) | 0.84.0 |
 
 ## Modules
 
@@ -127,7 +195,7 @@ git config --global core.hooksPath ./githooks
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
 | <a name="input_auto_apply"></a> [auto\_apply](#input\_auto\_apply) | To have workspaces automatically apply after plan is done successfully. | `bool` | `false` | no |
-| <a name="input_aws"></a> [aws](#input\_aws) | The aws env variables set used as default in all workspaces | <pre>object({<br/>    enabled           = optional(bool, true)                # Controls AWS credentials variable set creation<br/>    variable_set_name = optional(string, "aws_credentials") # Target AWS variable set name<br/>    access_key_id     = optional(string, "")                # AWS access key ID value<br/>    secret_access_key = optional(string, "")                # AWS secret access key value<br/>    session_token     = optional(string, "")                # AWS session token value<br/>    security_token    = optional(string, "")                # AWS security token value<br/>    default_region    = optional(string, "")                # AWS default region value<br/>    region            = optional(string, "")                # AWS region value<br/>  })</pre> | `{}` | no |
+| <a name="input_aws"></a> [aws](#input\_aws) | The aws env variables set used as default in all workspaces | <pre>object({<br/>    enabled              = optional(bool, true)                # Controls AWS credentials variable set creation<br/>    preserve_credentials = optional(bool, false)               # Keep existing sensitive values after explicit address moves<br/>    variable_set_name    = optional(string, "aws_credentials") # Target AWS variable set name<br/>    access_key_id        = optional(string, "")                # AWS access key ID value<br/>    secret_access_key    = optional(string, "")                # AWS secret access key value<br/>    session_token        = optional(string, "")                # AWS session token value<br/>    security_token       = optional(string, "")                # AWS security token value<br/>    default_region       = optional(string, "")                # AWS default region value<br/>    region               = optional(string, "")                # AWS region value<br/>  })</pre> | `{}` | no |
 | <a name="input_git_branch"></a> [git\_branch](#input\_git\_branch) | The GitHub branch name; if null, the repo's default branch is used | `string` | `null` | no |
 | <a name="input_git_enabled"></a> [git\_enabled](#input\_git\_enabled) | Whether to create tfe oauth connection with git repo | `bool` | `true` | no |
 | <a name="input_git_oauth_client_name"></a> [git\_oauth\_client\_name](#input\_git\_oauth\_client\_name) | The name of tfe oauth connection with git repo | `string` | `"git-oauth-client"` | no |

@@ -1,3 +1,22 @@
+locals {
+  workspace_options = {
+    for path, config in local.yaml_files : path => {
+      git_branch                = try(config.workspace.git_branch, var.git_branch)
+      execution_mode            = try(config.workspace.execution_mode, null)
+      global_remote_state       = try(config.workspace.global_remote_state, true)
+      remote_state_consumer_ids = try(config.workspace.remote_state_consumer_ids, null)
+    }
+  }
+
+  # Keep rendering independent of credential values. The attachment needs only the set ID.
+  workspace_variable_set_ids = {
+    for path, config in local.yaml_files : path => concat(
+      var.aws.enabled && try(config.workspace.attach_aws_credentials, true) ? [module.aws_credentials_variable_set[0].id] : [],
+      try(config.variable_set_ids, [])
+    )
+  }
+}
+
 module "workspaces" {
   source = "./modules/workspace"
 
@@ -17,18 +36,21 @@ module "workspaces" {
   auto_apply = var.auto_apply
 
   workspace = {
-    org             = var.org
-    directory       = var.rootdir
-    agent_pool_name = try(each.value.agent_pool_name, null)
+    org                       = var.org
+    directory                 = var.rootdir
+    agent_pool_name           = try(each.value.workspace.agent_pool_name, each.value.agent_pool_name, null)
+    execution_mode            = local.workspace_options[each.key].execution_mode
+    global_remote_state       = local.workspace_options[each.key].global_remote_state
+    remote_state_consumer_ids = local.workspace_options[each.key].remote_state_consumer_ids
   }
 
   repo = {
     enabled        = var.git_enabled
     identifier     = "${var.git_org}/${var.git_repo}"
     oauth_token_id = local.oauth_token_id
-    branch         = var.git_branch
+    branch         = local.workspace_options[each.key].git_branch
   }
 
   variable_sets    = try(each.value.variable_sets, [])
-  variable_set_ids = concat(module.aws_credentials_variable_set[*].id, try(each.value.variable_set_ids, []))
+  variable_set_ids = local.workspace_variable_set_ids[each.key]
 }

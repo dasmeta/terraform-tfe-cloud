@@ -1,0 +1,10 @@
+source: dasmeta/modules/aws//modules/nlb
+version: 2.19.0
+variables: {}
+output: {}
+workspace:
+  global_remote_state: false
+  remote_state_consumer_ids: []
+  attach_aws_credentials: false
+variable_set_ids:
+  - varset-0123456789abcdef

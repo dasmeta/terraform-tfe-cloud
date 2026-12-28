@@ -75,8 +75,11 @@ resource "tfe_workspace_settings" "this" {
   execution_mode      = local.effective_execution_mode
   agent_pool_id       = try(data.tfe_agent_pool.this[0].id, null)
   global_remote_state = var.workspace.global_remote_state
-  auto_apply          = var.auto_apply
-  description         = var.workspace.description
+  # Only take ownership of project sharing when the caller specifies an allowlist.
+  project_remote_state      = var.workspace.remote_state_consumer_ids == null ? null : false
+  remote_state_consumer_ids = var.workspace.remote_state_consumer_ids
+  auto_apply                = local.effective_execution_mode == "local" ? false : var.auto_apply
+  description               = var.workspace.description
 }
 
 data "tfe_variable_set" "this" {

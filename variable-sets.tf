@@ -1,49 +1,38 @@
+locals {
+  aws_variables = concat(
+    [for key, value in {
+      AWS_ACCESS_KEY_ID     = var.aws.access_key_id
+      AWS_SECRET_ACCESS_KEY = var.aws.secret_access_key
+      AWS_SESSION_TOKEN     = var.aws.session_token
+      AWS_SECURITY_TOKEN    = var.aws.security_token
+      } : {
+      key            = key
+      value          = var.aws.preserve_credentials ? null : value
+      category       = "env"
+      sensitive      = true
+      preserve_value = var.aws.preserve_credentials
+    }],
+    [for key, value in {
+      AWS_DEFAULT_REGION = var.aws.default_region
+      AWS_REGION         = var.aws.region
+      } : {
+      key            = key
+      value          = value
+      category       = "env"
+      sensitive      = false
+      preserve_value = false
+    }]
+  )
+}
+
 module "aws_credentials_variable_set" {
   source = "./modules/variable-set"
 
   count = var.aws.enabled ? 1 : 0
 
-  name = var.aws.variable_set_name
-  org  = var.org
-
-  variables = [
-    {
-      key       = "AWS_ACCESS_KEY_ID"
-      value     = var.aws.access_key_id
-      category  = "env"
-      sensitive = true
-    },
-    {
-      key       = "AWS_SECRET_ACCESS_KEY"
-      value     = var.aws.secret_access_key
-      category  = "env"
-      sensitive = true
-    },
-    {
-      key       = "AWS_DEFAULT_REGION"
-      value     = var.aws.default_region
-      category  = "env"
-      sensitive = false
-    },
-    {
-      key       = "AWS_REGION"
-      value     = var.aws.region
-      category  = "env"
-      sensitive = false
-    },
-    {
-      key       = "AWS_SESSION_TOKEN"
-      value     = var.aws.session_token
-      category  = "env"
-      sensitive = true
-    },
-    {
-      key       = "AWS_SECURITY_TOKEN"
-      value     = var.aws.security_token
-      category  = "env"
-      sensitive = true
-    },
-  ]
+  name      = var.aws.variable_set_name
+  org       = var.org
+  variables = local.aws_variables
 }
 
 module "tfe_token_variable_set" {

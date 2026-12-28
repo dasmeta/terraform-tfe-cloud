@@ -1,0 +1,10 @@
+source: dasmeta/modules/aws//modules/nlb
+version: 2.19.0
+variables: {}
+output: {}
+workspace:
+  git_branch: release/example
+  execution_mode: local
+  global_remote_state: false
+  remote_state_consumer_ids: []
+  attach_aws_credentials: false

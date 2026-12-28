@@ -28,15 +28,23 @@ variable "priority" {
 
 variable "variables" {
   type = list(object({
-    key         = string
-    value       = string
-    category    = string # Valid values are terraform or env
-    description = optional(string, "")
-    hcl         = optional(bool, false)
-    sensitive   = optional(bool, false)
+    key            = string                # Variable name in HCP Terraform
+    value          = string                # Set to null when preserving an existing value
+    category       = string                # Terraform input (terraform) or environment variable (env)
+    description    = optional(string, "")  # Display description
+    hcl            = optional(bool, false) # Parse the input as HCL
+    sensitive      = optional(bool, false) # Restrict readback of the value
+    preserve_value = optional(bool, false) # Keep a sensitive value managed outside this configuration
   }))
   default     = []
   description = "The list of variables/envs"
+
+  validation {
+    condition = alltrue([
+      for item in var.variables : !item.preserve_value || (item.sensitive && item.value == null)
+    ])
+    error_message = "Preserved variables require sensitive = true and value = null."
+  }
 }
 
 variable "workspace_ids" {

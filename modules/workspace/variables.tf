@@ -15,17 +15,39 @@ variable "module_version" {
 
 variable "workspace" {
   type = object({
-    org                 = string
-    tags                = optional(list(string), null)
-    description         = optional(string, null)
-    directory           = optional(string, "./") # this seems supposed to be the root directory of git repo
-    global_remote_state = optional(bool, true)   # allow org workspaces access to this workspace state, TODO: there is a way to implement specific workspaces whitelisting using remote_state_consumer_ids, needs apply and testing
-    project             = optional(string, null) # name of the project to be created and where the workspace should be created
-    project_id          = optional(string, null) # ID of the project which already exists, if none of project and project_id is provided Default Project is used for storing workspaces
-    agent_pool_name     = optional(string, null) # name of the agent pool to be used for the workspace
-    execution_mode      = optional(string, null) # requested execution mode for workspace settings (agent/remote), null means module default handling
+    org                       = string
+    tags                      = optional(list(string), null)
+    description               = optional(string, null)
+    directory                 = optional(string, "./") # this seems supposed to be the root directory of git repo
+    global_remote_state       = optional(bool, true)   # Legacy default grants organization-wide state access.
+    remote_state_consumer_ids = optional(set(string))  # Explicit workspace IDs, or [] to deny all consumers.
+    project                   = optional(string, null) # name of the project to be created and where the workspace should be created
+    project_id                = optional(string, null) # ID of the project which already exists, if none of project and project_id is provided Default Project is used for storing workspaces
+    agent_pool_name           = optional(string, null) # name of the agent pool to be used for the workspace
+    execution_mode            = optional(string, null) # Local or remote execution. An agent pool selects agent mode.
   })
   description = "Terraform cloud workspace configurations"
+
+  validation {
+    condition = var.workspace.execution_mode == null ? true : (
+      try(trimspace(var.workspace.agent_pool_name), "") != "" ?
+      var.workspace.execution_mode == "agent" :
+      contains(["local", "remote"], var.workspace.execution_mode)
+    )
+    error_message = "Use local or remote without an agent pool. An agent pool requires agent mode or an omitted execution_mode."
+  }
+
+  validation {
+    condition     = var.workspace.remote_state_consumer_ids == null || !var.workspace.global_remote_state
+    error_message = "Set global_remote_state to false before specifying remote_state_consumer_ids."
+  }
+
+  validation {
+    condition = var.workspace.remote_state_consumer_ids == null ? true : alltrue([
+      for id in var.workspace.remote_state_consumer_ids : can(regex("^ws-[a-zA-Z0-9]+$", id))
+    ])
+    error_message = "Each remote state consumer must be an HCP Terraform workspace ID starting with ws-."
+  }
 }
 
 variable "module_vars" {
